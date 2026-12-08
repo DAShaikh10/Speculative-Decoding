@@ -1986,7 +1986,7 @@ wheels = [
 
 [[package]]
 name = "pylint"
-version = "4.1.4"
+version = "4.1.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "astroid" },
@@ -1997,9 +1997,9 @@ dependencies = [
     { name = "platformdirs" },
     { name = "tomlkit" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/8f/d7/bfea980ba1ea5666c7f774627f3a7159b98a21426a081dd2f05db8eb93b3/pylint-4.1.4.tar.gz", hash = "sha256:4c9176dc6c9f1b98b742195f01899b290369d5a27b4b41d1014c17f2f96b26f1", size = 1768302, upload-time = "2026-11-14T21:41:51.625Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e5/68/c205f6074acbaac2390c4bcba30ae2604fb5434e834508225f4ce2503393/pylint-4.1.5.tar.gz", hash = "sha256:e6f1b42eefe7ac926ea0eb50f9528466610e6d77144a3e32357b992aa1adc6d5", size = 1768918, upload-time = "2026-11-29T20:05:52.406Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b4/89/5235509abac00f5c470d5d8edae908bcec79d1c09803485ce57c25ccbed1/pylint-4.1.4-py3-none-any.whl", hash = "sha256:b39fcc762ec4a7fe385d01b8e170fd996847297cdc0e3850bdda1435c74cfd95", size = 591735, upload-time = "2026-11-14T21:41:49.56Z" },
+    { url = "https://files.pythonhosted.org/packages/ae/5b/32c466a833fe2b79081dc10c4cd311680dfc2de63c311214756b00beb5d8/pylint-4.1.5-py3-none-any.whl", hash = "sha256:37de19e5e6c853c832ca6e7a619cecf4ba595fd4e27a4bbc576e8f29a09dcd8d", size = 591827, upload-time = "2026-11-29T20:05:50.481Z" },
 ]
 
 [[package]]
@@ -2456,7 +2456,7 @@ requires-dist = [
     { name = "torch", marker = "extra == 'cu126'", specifier = "==2.7.1", index = "https://download.pytorch.org/whl/cu126", conflict = { package = "speculative-decoding", extra = "cu126" } },
     { name = "torch", marker = "extra == 'cu128'", specifier = "==2.7.1", index = "https://download.pytorch.org/whl/cu128", conflict = { package = "speculative-decoding", extra = "cu128" } },
     { name = "tqdm", specifier = ">=4.67.1" },
-    { name = "transformers", specifier = ">=5.24.0" },
+    { name = "transformers", specifier = ">=5.24.1" },
     { name = "zstandard", specifier = ">=0.25.0" },
 ]
 provides-extras = ["cu126", "cu128"]
@@ -2464,7 +2464,7 @@ provides-extras = ["cu126", "cu128"]
 [package.metadata.requires-dev]
 dev = [
     { name = "black", specifier = ">=26.10.1" },
-    { name = "pylint", specifier = ">=4.1.4" },
+    { name = "pylint", specifier = ">=4.1.5" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "ruff", specifier = ">=0.17.6" },
 ]
@@ -2473,7 +2473,7 @@ finetune = [
     { name = "numpy", specifier = ">=2.5.5" },
     { name = "rouge-score", specifier = ">=0.1.2" },
     { name = "sacrebleu", specifier = ">=2.4.0" },
-    { name = "tensorflow-cpu", specifier = ">=2.16" },
+    { name = "tensorflow-cpu", specifier = ">=2.22.0" },
     { name = "tensorflow-datasets", specifier = ">=4.9.0" },
 ]
 
@@ -2500,7 +2500,7 @@ wheels = [
 
 [[package]]
 name = "tensorflow-cpu"
-version = "2.21.0"
+version = "2.22.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "absl-py" },
@@ -2518,17 +2518,18 @@ dependencies = [
     { name = "packaging" },
     { name = "protobuf" },
     { name = "requests" },
-    { name = "setuptools" },
     { name = "six" },
     { name = "termcolor" },
     { name = "typing-extensions" },
     { name = "wrapt" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6f/07/a691049cb74276164d8449de9e25c4f51ad3111a3eba86358395d2552fc3/tensorflow_cpu-2.21.0-cp312-cp312-manylinux_2_27_x86_64.whl", hash = "sha256:dcc8afd32930e42d5296b6ee19078b773706830af4ea97fbe503b9f5e0f820cb", size = 274000871, upload-time = "2026-03-06T17:26:32.489Z" },
-    { url = "https://files.pythonhosted.org/packages/c1/db/5e8318ee782607f152bb55372a9d0a5197ddfaa63325c800dfc04f9d5e41/tensorflow_cpu-2.21.0-cp312-cp312-win_amd64.whl", hash = "sha256:13ed4af80e5c5ddd6849323abecb4804eb2770f7570b57fe20208ad1e58c5d12", size = 350945555, upload-time = "2026-03-06T17:26:42.742Z" },
-    { url = "https://files.pythonhosted.org/packages/ac/21/48cd18bfd214042ecb7392e01e016d3dd60b4f1ef13f10954ab472cd3c13/tensorflow_cpu-2.21.0-cp313-cp313-manylinux_2_27_x86_64.whl", hash = "sha256:05af7c26d35f4de910b5598c7b507e3981831a7b0f47fed9a405d995d51d7793", size = 274271560, upload-time = "2026-03-06T17:26:55.668Z" },
-    { url = "https://files.pythonhosted.org/packages/9a/a8/9453d4440d9f248975355ec8e5acc3c684c114d923e257e8082b3b71dbaa/tensorflow_cpu-2.21.0-cp313-cp313-win_amd64.whl", hash = "sha256:b1f474fb27ff458d2a349f70bb3314d5bee3daddd9e8d8d8a6edd1cd680c90fe", size = 351205417, upload-time = "2026-03-06T17:27:08.267Z" },
+    { url = "https://files.pythonhosted.org/packages/af/81/6941172dc12d1f0ce5eed5f90cdbbb68db31b0aa690a3160f3201842ced2/tensorflow_cpu-2.22.0-cp312-cp312-manylinux_2_27_x86_64.whl", hash = "sha256:364fb2fb3b2273f9489685ecc43372068f388339fbbe15a6637f78e60b253334", size = 293900451, upload-time = "2026-11-30T17:45:55.958Z" },
+    { url = "https://files.pythonhosted.org/packages/4a/8c/ac231246bb9fb23b0e6d806e5c35e091ea8af708e3151465c0bd577ae40a/tensorflow_cpu-2.22.0-cp312-cp312-win_amd64.whl", hash = "sha256:399a5ba627d92e91a1e7b096e49a81e74e3e361fddaec57c7dd0babd892ae646", size = 375016458, upload-time = "2026-11-30T17:46:06.866Z" },
+    { url = "https://files.pythonhosted.org/packages/b7/f6/c0571a1fb010b0d1503c2c3e104880eaec1abbf9746498ad37c37e52535e/tensorflow_cpu-2.22.0-cp313-cp313-manylinux_2_27_x86_64.whl", hash = "sha256:654dc27809ec0c2e40c3e932919b273ca81e4f764e298e75ccdf7d391df2b67b", size = 294040774, upload-time = "2026-11-30T17:46:17.393Z" },
+    { url = "https://files.pythonhosted.org/packages/2a/bb/dd3611a025898f8e2ca391d562320d0de8846718360986c890093b8b44f6/tensorflow_cpu-2.22.0-cp313-cp313-win_amd64.whl", hash = "sha256:80b00e70a05bb9f587fbaa7d874686e139f30f02373ed49e9de603e5c9ea894b", size = 375147895, upload-time = "2026-11-30T17:46:28.297Z" },
+    { url = "https://files.pythonhosted.org/packages/4f/ba/9841136375707477dabe7e4923dc5c982b99586b39e2c7f9702f071cdad2/tensorflow_cpu-2.22.0-cp314-cp314-manylinux_2_27_x86_64.whl", hash = "sha256:a6c7998715fb2a6d8f08a5636f929610a62d48a192428605736a2638d06d228d", size = 294089027, upload-time = "2026-11-30T17:46:38.231Z" },
+    { url = "https://files.pythonhosted.org/packages/de/c8/e8ad67974864efd92a3d6213d492b9f8280fa299e813d5a342bdbd42ce80/tensorflow_cpu-2.22.0-cp314-cp314-win_amd64.whl", hash = "sha256:1fa3eda1e8c89f3518d34149ebd49d9df19b753de8a57f7e2e51050d4477cb34", size = 382739817, upload-time = "2026-11-30T17:46:48.086Z" },
 ]
 
 [[package]]
@@ -2753,7 +2754,7 @@ wheels = [
 
 [[package]]
 name = "transformers"
-version = "5.24.0"
+version = "5.24.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "huggingface-hub" },
@@ -2766,9 +2767,9 @@ dependencies = [
     { name = "tqdm" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ee/3b/1680200d94d5e567443223dce26f9c6c26c6366ce5232981923c6c01e9d6/transformers-5.24.0.tar.gz", hash = "sha256:906cb8c3cb2123575e263962586a4d21a979ce97feeb95fe6aaf66fe6ae88bf3", size = 10751687, upload-time = "2026-11-21T12:24:32.616Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cb/35/b341c8fddb57f9b404438d048ff0d41d6523b3c6440f8eeed0bb3f4e1725/transformers-5.24.1.tar.gz", hash = "sha256:71fae247d9ad61f553fb84de2089f427f5ff2c080686f9deb51e660487e8c270", size = 10758394, upload-time = "2026-11-24T16:11:46.481Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a4/6c/0a5b01b84e605e811f25d091262f199894c0839dcd7f2a289254cf7a16a7/transformers-5.24.0-py3-none-any.whl", hash = "sha256:ff5ebedf9359f94bb63772b6380eba6e7104d010cbbb2cb82c788817ea7486f6", size = 13549890, upload-time = "2026-11-21T12:24:29.434Z" },
+    { url = "https://files.pythonhosted.org/packages/1c/45/8aa25aeec09086bfd5fa094b91917ff52025c55907363fc94022eac4a0df/transformers-5.24.1-py3-none-any.whl", hash = "sha256:505b39d3e45a3715f3acb81b858eb245ce1a462373b7f99e26f0dcd41ed4cd0f", size = 13556588, upload-time = "2026-11-24T16:11:43.459Z" },
 ]
 
 [[package]]
