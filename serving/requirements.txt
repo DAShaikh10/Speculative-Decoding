@@ -1,5 +1,5 @@
-transformers==5.24.1
+transformers==5.27.0
 sentencepiece==0.2.3
 protobuf==7.36.2
-fastapi==0.165.0
-uvicorn==0.55.0
+fastapi==0.165.2
+uvicorn==0.56.0
