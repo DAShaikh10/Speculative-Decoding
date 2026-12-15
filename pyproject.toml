@@ -7,10 +7,10 @@ requires-python = ">=3.12"
 dependencies = [
     "datasets>=5.2.0",
     "sentencepiece>=0.2.3",
-    "transformers>=5.24.1",
+    "transformers>=5.27.0",
     "pyyaml>=6.0.4",
     "tqdm>=4.67.1",
-    "zstandard>=0.25.0",
+    "zstandard>=0.26.0",
 ]
 
 # torch comes from an extra so the CUDA build can be picked: `uv sync --extra cu128` (Hopper/
@@ -30,7 +30,7 @@ finetune = [
     "tensorflow-datasets>=4.9.0",
 ]
 dev = [
-    "black>=26.10.1",
+    "black>=26.12.0",
     "pylint>=4.1.5",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
