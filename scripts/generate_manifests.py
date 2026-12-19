@@ -5,8 +5,8 @@ Generate `k8s/*.yaml` from `k8s/*.yaml.tmpl` using the values from `config.json`
 Every value (namespace, image, GPU, ...) comes from `config.json`. The generated .yaml
 files are git-ignored since they contain environment-specific values.
     python3 scripts/generate_manifests.py                         # all templates -> k8s/<name>.yaml
-    python3 scripts/generate_manifests.py --templates pvc server  # only these templates
-    python3 scripts/generate_manifests.py --get image             # print one config/derived value
+    python3 scripts/generate_manifests.py --templates pvc translation  # only these templates
+    python3 scripts/generate_manifests.py --get namespace         # print one config/derived value
 """
 
 import argparse
@@ -17,19 +17,14 @@ from string import Template
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# 'image_pull_secret' and 'registry' are not strictly checked but are required for DATEXIS registry access.
-# Please check that they are set in config.json if you are using the DATEXIS registry.
+# 'dockerhub_namespace' and 'image_pull_secret' are not checked here, the job templates that use them need them set.
 REQUIRED: list[str] = [
     "namespace",
-    "image_name",
-    "image_tag",
     "gpu",
     "draft_model_name",
     "target_model_name",
-    "served_model_name",
     "dtype",
     "torch_cuda",
-    "server_name",
     "pvc_name",
     "pvc_size",
     "storage_class",
@@ -74,11 +69,6 @@ def load_config(path: Path = ROOT / "config.json", overrides: dict[str, str] | N
     if missing:
         sys.exit(f"config.json is missing/empty: {', '.join(missing)}")
 
-    # Registry layout on our cluster: [<registry>/]<your namespace>/<image>:<tag>
-    # The registry is optional; leave it empty for images that don't need one.
-    registry: str = cfg.get("registry", "").strip().rstrip("/")
-    prefix: str = f"{registry}/" if registry else ""
-    cfg["image"] = f"{prefix}{cfg['namespace']}/{cfg['image_name']}:{cfg['image_tag']}"
     # An empty line in the node selector when no GPU product is asked for.
     cfg["gpu_product_selector"] = f"nvidia.com/gpu.product: {cfg['gpu_product']}" if cfg["gpu_product"] else ""
 
@@ -88,7 +78,7 @@ def load_config(path: Path = ROOT / "config.json", overrides: dict[str, str] | N
 def main() -> None:
     argparser = argparse.ArgumentParser()
 
-    argparser.add_argument("--templates", "-t", nargs="*", help="Template names (pvc, server); default: all")
+    argparser.add_argument("--templates", "-t", nargs="*", help="Template names (e.g. pvc, translation); default: all")
     argparser.add_argument("--get", "-g", help="Print a single config/derived value and exit")
     argparser.add_argument(
         "--set", "-s", nargs="*", default=[], metavar="KEY=VALUE", help="Override values of config.json for this run"
