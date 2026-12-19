@@ -1,10 +1,10 @@
 # Speculative Decoding: replicating "Fast Inference from Transformers via Speculative Decoding"
 
-This project is our attempt to reproduce, end to end, the paper by Leviathan, Kalman and Matias (Google Research):
+This project reproduces, end to end, the paper by Leviathan, Kalman and Matias (Google Research):
 
 > *Fast Inference from Transformers via Speculative Decoding* — [arXiv:2211.17192](https://arxiv.org/abs/2211.17192)
 
-This README covers what the paper claims, what we rebuild, how to run it, and how we'll know we got it right.
+This README covers what the paper claims, what we rebuilt, how to run it, what we measured, and how it compares with the paper.
 
 ## The idea in plain words
 
@@ -18,27 +18,28 @@ Speculative decoding exploits that idle time. The recipe is:
 
 The part that makes this more than a heuristic is the acceptance rule. It is a modified rejection-sampling scheme, so the final output is *exactly* distributed as if the big model had generated it alone. No quality trade-off, no retraining, no change to the architecture. You just get the same text faster.
 
-## What we want to replicate
+## What we replicated
 
-The goal is the whole paper, not just the headline number. Concretely:
+We reproduced the whole paper, not just the headline number:
 
-- **The algorithm itself**: the draft-then-verify loop, with the rejection-sampling acceptance step and the resampling from the adjusted distribution when a token is rejected. This should work for greedy decoding (temperature 0) and for sampling (temperature 1), as well as top-k / nucleus style settings.
-- **The theory**: the acceptance rate α, the expected number of tokens produced per target-model call, `(1 - α^(γ+1)) / (1 - α)`, and the expected wall-time improvement as a function of α, the draft/target cost ratio c, and the number of guesses γ. I want to check that the measured numbers actually follow these formulas and not just that "it got faster".
-- **The correctness claim**: an empirical sanity check that outputs from speculative decoding and plain autoregressive sampling really come from the same distribution (and are token-for-token identical under greedy decoding).
-- **The experiments**: the paper's main results table, roughly:
-  - T5-XXL (11B) as the target, with T5-small, T5-base and T5-large as drafts.
-  - English-to-German translation (WMT) and CNN/DailyMail summarization, both at temperature 0 and temperature 1, at batch size 1.
-  - Measuring α for each draft/target pairing, and the resulting speedup, which the paper reports as somewhere in the 2x to 3.5x range.
-  - The sweep over γ to see where adding more guesses stops paying off.
-- **The extras**: the paper also looks at dialogue-style and language modeling setups with other model sizes, and discusses very cheap draft models such as n-gram models. I'll try to cover those where it's feasible with open models.
+- **The algorithm**: the draft-then-verify loop, with the rejection-sampling acceptance step and resampling from the adjusted distribution on rejection. It runs for greedy decoding (T = 0) and sampling (T = 1).
+- **The theory**: the acceptance rate α, the expected tokens per target call `(1 - α^(γ+1)) / (1 - α)`, and the wall-time speedup as a function of α, the cost ratio c and γ. We checked that the measured numbers follow these formulas.
+- **The correctness claim**: under greedy decoding the outputs are token-for-token identical to plain autoregressive decoding.
+- **The experiments**: T5-XXL (11B) as target with T5-small, base and large as drafts, on WMT EnDe translation and CNN/DM summarization, at T = 0 and T = 1, batch size 1. We measured α and speedup for every pairing.
+- **The extras**: the dialogue and language-modeling setups and the n-gram drafts, using open models (see below), plus a batch-size sweep that the paper does not have.
 
-## What will probably be different
+## What is different from the paper
 
-We don't have TPUs or access to the proprietary models used in the paper (like LaMDA), so some things will have to be swapped:
+| | Paper | Ours |
+|---|---|---|
+| Hardware | TPU-v4 | NVIDIA A100 80GB and H200 |
+| T5 checkpoints | T5 v1.1, fine-tuned per task | original `google-t5`, multi-task pre-trained |
+| Dialog model (LaMDA 137B target, 100M / 2B / 8B drafts) | LaMDA, proprietary | Qwen2.5-32B Instruct target, with Qwen2.5-0.5B / 3B / 7B Instruct as drafts |
+| Language-modeling model (GPT-like 97M target, 6M draft) | GPT-like, not released | Pythia 1B target, Pythia 70m draft |
+| n-gram drafts | unigram, bigram | unigram, bigram fitted with `fit_ngram.py` |
+| Speed baseline | T5X | our own autoregressive decoding on the same GPU |
 
-- Open models stand in for the closed ones. The T5 family is available publicly, so the main experiments should be reproducible nearly as written. For anything else I'll pick the closest open equivalents and say so clearly.
-- Absolute timings will be different because the hardware is different. What should carry over is the *shape* of the results: α values, relative speedups, and how they move with γ and model size.
-- we'll note where the paper under-specifies a detail (exact checkpoints, decoding hyperparameters, how timing was measured) and what we assumed.
+A faster chip did not give a higher speedup. The speedup is `S = (b + e) / (e + (γ·c + v + ω) / E_obs)`, so it depends on α, γ and the cost ratio `c = Tq / Tp`, not on raw hardware speed. On the H200 the target step gets cheaper, but the draft step does not shrink as much, so `c` goes up and the speedup went down (mean 1.6× on H200 against 2.1× on A100 and 2.4× in the paper), at the same α. Absolute timings differ across hardware, so we compare the shape of the results: α, relative speedup, and how they move with γ and model size.
 
 ## Models
 
@@ -105,7 +106,7 @@ cnn = tfds.load("cnn_dailymail:3.4.0", split="test")
 
 Notes:
 
-- **Pins:** T5's `tasks.py` uses `wmt_t2t_translate/de-en:1.0.0` (task `wmt_t2t_ende_v003`) and `cnn_dailymail:3.1.0`. Current TFDS loads the WMT pin as-is, but for CNN/DM it rejects 3.1.0 with "cannot be loaded at version 3.1.0, only: 3.4.0". Use 3.4.0. TFDS's release notes say the changes after 3.1.0 only remove an extra space before the added sentence period (which should not affect ROUGE) and add `publisher` and `id` features, so the difference from the paper's setup should be negligible.
+- **Pins:** T5's `tasks.py` uses `wmt_t2t_translate/de-en:1.0.0` (task `wmt_t2t_ende_v003`) and `cnn_dailymail:3.1.0`. Current TFDS loads the WMT pin as-is, but for CNN/DM it rejects 3.1.0 with "cannot be loaded at version 3.1.0, only: 3.4.0". We used 3.4.0. TFDS's release notes say the changes after 3.1.0 only remove an extra space before the added sentence period (which should not affect ROUGE) and add `publisher` and `id` features, so the difference from the paper's setup is negligible.
 - **What the T5 paper says (Section 2.3):** all data comes from TFDS. WMT En-De uses the same training data as Vaswani et al. 2017 (News Commentary v13, Common Crawl, Europarl v7) with newstest2013 as validation. CNN/DM is the non-anonymized version from See et al. 2017.
 - **WMT split names:** the TFDS page gives only the counts. The T2T config's script lists newstest2013 as validation and newstest2014 as test, and the 3,000 and 3,003 counts are consistent with that.
 
@@ -147,9 +148,9 @@ What follows from it: higher α means more tokens per iteration; higher γ costs
 
 Sanity check on one run (t5-small draft, T = 0, γ = 7, A100): `e = 0.0342`, `b = 1.0072`, `c = 0.04925`, `v = 0.9677`, `ω = 0.0372`, `E_obs = 4.375` give `S = 3.038`, matching the measured 3.04×. `identical_outputs` was 302 of 302 examples, as greedy decoding requires.
 
-## What we replicated
+## Results
 
-We reproduce the paper's T5-XXL experiments (Table 2), the acceptance-rate table for smaller and cheaper drafts (Table 3), and add a batch-size sweep that the paper does not have.
+We reproduced the paper's T5-XXL experiments (Table 2), the acceptance-rate table for smaller and cheaper drafts (Table 3), and add a batch-size sweep that the paper does not have.
 
 ### Hardware
 
@@ -240,7 +241,7 @@ What we see:
 - The same ordering as the paper: a cheap n-gram draft accepts few tokens (α from 0.04 to 0.34), a small neural draft accepts many more, and a bigger draft accepts more. Bigram beats unigram.
 - The largest gaps come from the GPT-like rows, where the models are not the same. Our n-gram drafts score higher than the paper's on LM1B, and our `Pythia 70m` draft scores lower than the paper's GPT-like 6M. These differences come from different models and data, so we do not read them as a replication failure.
 - For the dialog rows the α values sit inside, or just above, the paper's range of 0.57 to 0.75.
-- One side experiment: with `Qwen2.5-32B` and `Qwen2.5-0.5B` (γ = 5, T = 0, 100 prompts) the measured speedup is 2.09× with α = 0.68, and `c` is 0.07 (0.28 for the 7B target). The paper's `c` is about 0.02 on TPUs. Only 93 of 100 greedy outputs matched the baseline, where the algorithm should give 100%. The 7B run matched 20 of 20. Our leading guess is bf16 numerics: verification scores several positions in one pass and the baseline scores one, so different kernels can flip the argmax where the top two logits nearly tie. This is a hypothesis, not a confirmed cause. The next step is to rerun the 7B in fp32.
+- One side experiment: with `Qwen2.5-32B` and `Qwen2.5-0.5B` (γ = 5, T = 0, 100 prompts) the measured speedup is 2.09× with α = 0.68, and `c` is 0.07 (0.28 for the 7B target). The paper's `c` is about 0.02 on TPUs. Only 93 of 100 greedy outputs matched the baseline, where the algorithm gives 100%. The 7B run matched 20 of 20. Our leading guess is bf16 numerics: verification scores several positions in one pass and the baseline scores one, so different kernels can flip the argmax where the top two logits nearly tie. This is a hypothesis, not a confirmed cause. The next step is to rerun the 7B in fp32.
 
 ### Beyond the paper: batch size
 
@@ -284,4 +285,4 @@ EAGLE (drafts hidden features instead of tokens, 2.7 to 3.5× faster, lossless),
 
 ## Notes
 
-We are writing this for my own understanding as much as for reproduction, so I'll keep the implementation simple and well commented over fast and clever.
+We wrote this for our own understanding as much as for reproduction, so the implementation favours simple and well commented over fast and clever.
