@@ -110,11 +110,168 @@ Notes:
 - **WMT split names:** the TFDS page gives only the counts. The T2T config's script lists newstest2013 as validation and newstest2014 as test, and the 3,000 and 3,003 counts are consistent with that.
 
 
-## How we'll judge success
+## How it works, in maths
 
-- The acceptance rates we measure land close to the paper's.
-- The speedups are in the same ballpark, and agree with the theoretical formula given the measured α and c.
-- The distribution check passes: speculative and standard decoding are statistically indistinguishable.
+One decoding step, with a draft model `Mq` and a target model `Mp`:
+
+1. `Mq` guesses γ tokens one by one. Each draft step costs `Tq`.
+2. `Mp` scores all γ+1 positions in one parallel pass (causal attention). That pass costs `Tv`, which is close to the cost `Tp` of a single target step because decoding is memory-bound.
+3. Each guess `x ~ q(x)` is kept if `q(x) <= p(x)`. Otherwise it is kept with probability `p(x)/q(x)`. On the first rejection we resample from the residual `norm(max(0, p(x) - q(x)))` and stop. If all γ guesses survive, the target contributes one bonus token.
+
+**Why the output distribution is unchanged.** For any token `x'`:
+
+`P(x = x') = q(x')·min(1, p(x')/q(x')) + (1 - β)·p'(x') = min(q(x'), p(x')) + (p(x') - min(q(x'), p(x'))) = p(x')`
+
+where `β = Σ min(p, q)` is the acceptance probability and `p'` the residual distribution. The resample must use the residual and not `p` itself, since `p` would over-represent tokens where `q` is already low. Classical rejection sampling would need a global bound `M = max p/q` and loop until acceptance. Speculative sampling needs neither, so its acceptance rate stays high.
+
+**Acceptance rate.** `β = 1 - D_LK(p, q)`, where `D_LK(p, q) = ½ Σ |p(x) - q(x)|` is the total variation distance (Lemma 3.3, Theorem 3.5, Corollary 3.6 in the paper). The closer the draft is to the target, the higher β. The average acceptance rate is `α = E[β]`.
+
+Worked example: `q = (cat 0.6, dog 0.3, bird 0.1)` and `p = (cat 0.2, dog 0.7, bird 0.1)` give `β = 0.2 + 0.3 + 0.1 = 0.6` and `D_LK = 0.4`.
+
+**Tokens per iteration and speedup.** With γ guesses the expected number of tokens per target call is `E(α, γ) = (1 - α^(γ+1)) / (1 - α)`. We time the whole run, including the encoder, so our speedup formula is slightly richer than the paper's:
+
+```
+S = (b + e) / (e + (γ·c + v + ω) / E_obs)
+```
+
+| Symbol | Meaning |
+|---|---|
+| `E_obs = N / I` | observed tokens per iteration (`N` tokens, `I` iterations) |
+| `c = Tq / Tp` | cost of one draft step relative to one target step |
+| `v = Tv / Tp` | cost of the verification pass relative to one target step |
+| `ω = To / Tp` | rejection and synchronisation overhead |
+| `b = Tb / Tp` | baseline step relative to a target step (about 1) |
+| `e = n·Te / (N·Tp)` | encoder cost per generated token |
+
+What follows from it: higher α means more tokens per iteration; higher γ costs `γ·Tq` more per iteration; and a bigger encoder share `e` pulls the speedup towards 1. The cost coefficient depends on the hardware as `c = (Bq/W + Lq) / (Bp/W + Lp)`, with `B` the weight bytes, `W` the memory bandwidth and `L` a fixed per-step latency. For a tiny draft `Tq ≈ Lq`. A faster chip (larger `W`) shrinks `Bp/W` but not `Lq`, so `c` rises and the speedup falls. This is our explanation for the H200 results below.
+
+Sanity check on one run (t5-small draft, T = 0, γ = 7, A100): `e = 0.0342`, `b = 1.0072`, `c = 0.04925`, `v = 0.9677`, `ω = 0.0372`, `E_obs = 4.375` give `S = 3.038`, matching the measured 3.04×. `identical_outputs` was 302 of 302 examples, as greedy decoding requires.
+
+## What we replicated
+
+We reproduce the paper's T5-XXL experiments (Table 2), the acceptance-rate table for smaller and cheaper drafts (Table 3), and add a batch-size sweep that the paper does not have.
+
+### Hardware
+
+At batch 1 decoding speed is set by memory bandwidth, not FLOPs, on every chip.
+
+| | Paper: TPU-v4 | Ours: A100 80GB | Ours: H200 |
+|---|---|---|---|
+| Memory | 32 GiB HBM2 | 80 GB HBM2e | 141 GB HBM3e |
+| Memory bandwidth | 1.2 TB/s | about 2.0 TB/s | 4.8 TB/s |
+| Peak bf16 compute | 275 TFLOPS | 312 TFLOPS | about 990 TFLOPS |
+| Sharding | none, batch 1 on one chip | none, t5-11b fits on one GPU | none |
+| Software | JAX, T5X | PyTorch, HF Transformers, `torch.compile` (CUDA graphs), static KV cache | same as A100 |
+
+### Setup compared with the paper
+
+| | Paper (Leviathan et al.) | Ours |
+|---|---|---|
+| Target `Mp` | T5-XXL v1.1, 11B | `t5-11b` (original T5), 11B |
+| Drafts `Mq` | T5-small 77M, base 250M, large 800M | `t5-small` 60M, `t5-base` 220M, `t5-large` 770M |
+| Size ratio (target / draft) | about 143×, 44×, 14× | about 183×, 50×, 14× |
+| Fine-tuning | fine-tuned on WMT EnDe and on CNN/DM | none, T5's multi-task pre-training already covers both tasks |
+| Tasks | EnDe translation, CNN/DM summarization | same (WMT newstest2014, CNN/DM test) |
+| Decoding | T = 0 and 1, γ = 3, 5, 7, batch 1 | same γ per setting, batch 1 (plus a 1 to 32 sweep) |
+| α measured on | 10K tokens generated by `Mp` | at least 10K generated tokens, at most 512 new tokens per input |
+| Speed baseline | T5X autoregressive decoding | our own autoregressive decoding, same GPU and settings |
+
+Speed optimisations in our runner: CUDA graphs via `torch.compile`, warm start, vectorised sampling and verification, and fewer GPU-CPU synchronisation calls.
+
+### Table 2: T5-XXL, acceptance rate and speedup
+
+Δ is ours minus the paper. Speedups are walltime against autoregressive decoding on the same device.
+
+| Task | Draft | T | γ | α paper | α ours | Δα | Speed paper | Speed A100 | Speed H200 |
+|---|---|---|---|---|---|---|---|---|---|
+| EnDe | t5-small | 0 | 7 | 0.75 | 0.84 | +0.09 | 3.4× | 3.0× (-0.4) | 2.5× (-0.9) |
+| EnDe | t5-base | 0 | 7 | 0.80 | 0.87 | +0.07 | 2.8× | 2.6× (-0.2) | 1.9× (-0.9) |
+| EnDe | t5-large | 0 | 7 | 0.82 | 0.89 | +0.07 | 1.7× | 1.9× (+0.2) | 1.3× (-0.4) |
+| EnDe | t5-small | 1 | 7 | 0.62 | 0.71 | +0.09 | 2.6× | 2.2× (-0.4) | 1.8× (-0.8) |
+| EnDe | t5-base | 1 | 5 | 0.68 | 0.77 | +0.09 | 2.4× | 2.2× (-0.2) | 1.7× (-0.7) |
+| EnDe | t5-large | 1 | 3 | 0.71 | 0.78 | +0.07 | 1.4× | 1.6× (+0.2) | 1.2× (-0.2) |
+| CNN/DM | t5-small | 0 | 5 | 0.65 | 0.77 | +0.12 | 3.1× | 3.2× (+0.1) | 1.9× (-1.2) |
+| CNN/DM | t5-base | 0 | 5 | 0.73 | 0.79 | +0.06 | 3.0× | 2.0× (-1.0) | 1.5× (-1.5) |
+| CNN/DM | t5-large | 0 | 3 | 0.74 | 0.79 | +0.05 | 2.2× | 1.5× (-0.7) | 1.2× (-1.0) |
+| CNN/DM | t5-small | 1 | 5 | 0.53 | 0.65 | +0.12 | 2.3× | 1.9× (-0.4) | 1.6× (-0.7) |
+| CNN/DM | t5-base | 1 | 3 | 0.55 | 0.71 | +0.16 | 2.2× | 1.8× (-0.4) | 1.4× (-0.8) |
+| CNN/DM | t5-large | 1 | 3 | 0.56 | 0.72 | +0.16 | 1.7× | 1.4× (-0.3) | 1.1× (-0.6) |
+
+Observed α is shown once because A100 and H200 agree within 0.01 (a few settings differ by 0.01 in the raw sheet).
+
+What we see:
+
+- **α is higher than the paper's in all 12 settings**, by +0.05 to +0.16 (mean +0.10). The gap is largest for summarization at T = 1. The α of the two GPUs match, so α depends on the models and the task, not on the chip. A plausible reason for the gap is that we use the original multi-task T5 checkpoints and not fine-tuned v1.1 checkpoints. We have not tested this. Fine-tuning v1.1 ourselves is listed under future work.
+- **Speedup on A100 is close to the paper.** Best case 3.2× against 3.4×, mean 2.1× against 2.4× over the 12 settings (about 88%). Three settings beat the paper: EnDe t5-large at T = 0 and T = 1, and CNN/DM t5-small at T = 0.
+- **Speedup on H200 is lower**, best case 2.5× and mean 1.6× (about 66% of the paper), even though α is the same. The cost coefficient `c` goes up on a faster chip (see the maths above), so the draft is relatively more expensive.
+- The two GPUs agree on the ranking: a smaller draft gives a bigger speedup, as the paper found, because `c` matters more than α here.
+
+### Table 3: acceptance rate with cheaper or different drafts
+
+The paper's Table 3 reports α for other targets and for very cheap drafts. We cannot use LaMDA or the paper's 97M GPT-like model, so we substituted open models, and the rows below are therefore a looser comparison. Substitutes: `GPT-like (97M)` is `Pythia 1B`, `GPT-like (6M)` is `Pythia 70m`, and `LaMDA (137B / 100M / 2B / 8B)` is `Qwen2.5-32B / 0.5B / 3B / 7B Instruct`. T5-XXL rows use `t5-11b`. Unigram and bigram drafts are n-gram models fitted with `fit_ngram.py`.
+
+| Task | Paper `Mp` | Paper `Mq` | Our `Mp` | Our `Mq` | T | α paper | α ours |
+|---|---|---|---|---|---|---|---|
+| LM1B | GPT-like (97M) | Unigram | Pythia 1B | Unigram | 0 | 0.03 | 0.15 (+0.12) |
+| LM1B | GPT-like (97M) | Bigram | Pythia 1B | Bigram | 0 | 0.05 | 0.34 (+0.29) |
+| LM1B | GPT-like (97M) | GPT-like (6M) | Pythia 1B | Pythia 70m | 0 | 0.88 | 0.74 (-0.14) |
+| LM1B | GPT-like (97M) | Unigram | Pythia 1B | Unigram | 1 | 0.03 | 0.10 (+0.07) |
+| LM1B | GPT-like (97M) | Bigram | Pythia 1B | Bigram | 1 | 0.05 | 0.24 (+0.19) |
+| LM1B | GPT-like (97M) | GPT-like (6M) | Pythia 1B | Pythia 70m | 1 | 0.89 | 0.58 (-0.31) |
+| EnDe | T5-XXL | Unigram | t5-11b | Unigram | 0 | 0.08 | 0.04 (-0.04) |
+| EnDe | T5-XXL | Bigram | t5-11b | Bigram | 0 | 0.20 | 0.14 (-0.06) |
+| EnDe | T5-XXL | Unigram | t5-11b | Unigram | 1 | 0.07 | 0.08 (+0.01) |
+| EnDe | T5-XXL | Bigram | t5-11b | Bigram | 1 | 0.19 | 0.19 (0.00) |
+| CNN/DM | T5-XXL | Unigram | t5-11b | Unigram | 0 | 0.13 | 0.10 (-0.03) |
+| CNN/DM | T5-XXL | Bigram | t5-11b | Bigram | 0 | 0.23 | 0.23 (0.00) |
+| CNN/DM | T5-XXL | Unigram | t5-11b | Unigram | 1 | 0.08 | 0.08 (0.00) |
+| CNN/DM | T5-XXL | Bigram | t5-11b | Bigram | 1 | 0.16 | 0.19 (+0.03) |
+| Dialog | LaMDA (137B) | LaMDA (100M) | Qwen2.5-32B Instruct | Qwen2.5-0.5B Instruct | 0 | 0.61 | 0.68 (+0.07) |
+| Dialog | LaMDA (137B) | LaMDA (2B) | Qwen2.5-32B Instruct | Qwen2.5-3B Instruct | 0 | 0.71 | 0.77 (+0.06) |
+| Dialog | LaMDA (137B) | LaMDA (8B) | Qwen2.5-32B Instruct | Qwen2.5-7B Instruct | 0 | 0.75 | 0.81 (+0.06) |
+| Dialog | LaMDA (137B) | LaMDA (100M) | Qwen2.5-32B Instruct | Qwen2.5-0.5B Instruct | 1 | 0.57 | 0.64 (+0.07) |
+| Dialog | LaMDA (137B) | LaMDA (2B) | Qwen2.5-32B Instruct | Qwen2.5-3B Instruct | 1 | 0.71 | 0.76 (+0.05) |
+| Dialog | LaMDA (137B) | LaMDA (8B) | Qwen2.5-32B Instruct | Qwen2.5-7B Instruct | 1 | 0.74 | 0.79 (+0.05) |
+
+Across the 20 rows the mean α difference is +0.02, with differences between -0.31 and +0.29.
+
+What we see:
+
+- The same ordering as the paper: a cheap n-gram draft accepts few tokens (α from 0.04 to 0.34), a small neural draft accepts many more, and a bigger draft accepts more. Bigram beats unigram.
+- The largest gaps come from the GPT-like rows, where the models are not the same. Our n-gram drafts score higher than the paper's on LM1B, and our `Pythia 70m` draft scores lower than the paper's GPT-like 6M. These differences come from different models and data, so we do not read them as a replication failure.
+- For the dialog rows the α values sit inside, or just above, the paper's range of 0.57 to 0.75.
+- One side experiment: with `Qwen2.5-32B` and `Qwen2.5-0.5B` (γ = 5, T = 0, 100 prompts) the measured speedup is 2.09× with α = 0.68, and `c` is 0.07 (0.28 for the 7B target). The paper's `c` is about 0.02 on TPUs. Only 93 of 100 greedy outputs matched the baseline, where the algorithm should give 100%. The 7B run matched 20 of 20. Our leading guess is bf16 numerics: verification scores several positions in one pass and the baseline scores one, so different kernels can flip the argmax where the top two logits nearly tie. This is a hypothesis, not a confirmed cause. The next step is to rerun the 7B in fp32.
+
+### Beyond the paper: batch size
+
+The paper times batch 1 only. We swept the batch size for EnDe with `t5-small` as the draft (γ = 7, T = 0). α stays flat while the speedup falls, because verification stops being free once the batch is large enough to use the compute that batch 1 leaves idle. The paper reports no batched timings, so the paper column is the batch 1 value, shown for reference only.
+
+| Batch size | α paper | α A100 | α H200 | Speed paper | Speed A100 | Speed H200 |
+|---|---|---|---|---|---|---|
+| 1 | 0.75 | 0.82 | 0.82 | 3.4× | 2.9× | 2.3× |
+| 4 | 0.75 | 0.83 | 0.83 | 3.4× | 1.8× | 1.6× |
+| 8 | 0.75 | 0.83 | 0.83 | 3.4× | 1.3× | 1.3× |
+| 16 | 0.75 | 0.83 | 0.83 | 3.4× | 1.1× | 1.2× |
+| 32 | 0.75 | out of memory | 0.83 | 3.4× | out of memory | 1.1× |
+
+The batch 1 row here is a separate run from Table 2, hence α 0.82 and not 0.84. Plots are in `src/plots/`.
+
+### Reception and what we noticed
+
+- ICML 2023 did not publish peer reviews, so there is no public review to compare against.
+- Draft and target must share one tokenizer. With different vocabularies the two distributions cannot be compared token by token.
+- Output that is more diverse gives a lower α. Factual text ("Berlin" and "Berlin") is easy to match, creative text is not. The paper's lenience parameter trades exactness for a higher α and speed, but then the output is no longer exactly the target's distribution.
+- Limitations: timed at batch 1 only in the paper, a shared vocabulary is required, and the draft model costs extra memory.
+
+### Follow-up work we looked at
+
+EAGLE (drafts hidden features instead of tokens, 2.7 to 3.5× faster, lossless), reward-guided speculative decoding, DSpark (drafts a whole block in one pass) and Spec-VLA (speculative decoding for robot actions). Each changes one part of the draft-verify loop or moves it to a new domain. Our own ideas not yet done: fine-tune T5 v1.1 for a closer match to the paper, other hardware and sharded setups, a GeGLU-versus-ReLU comparison, and a seed study of two groups of five identical runs to check reproducibility.
+
+## How we judge success
+
+- The acceptance rates we measure land close to the paper's. Table 2: ours are 0.05 to 0.16 higher (mean +0.10). Table 3: mean difference +0.02.
+- The speedups are in the same ballpark, and agree with the theoretical formula given the measured α and c. On A100 the mean is 88% of the paper's, and on H200 66%. On the one run we worked through by hand the formula gives 3.04× against 3.04× measured.
+- The distribution check passes: under greedy decoding all 302 translation outputs of that run were identical to plain autoregressive decoding. The one exception we know of is the 32B bf16 run described above, which is not yet explained.
 - Everything is reproducible from a single config, so someone else can rerun it.
 
 ## Layout
