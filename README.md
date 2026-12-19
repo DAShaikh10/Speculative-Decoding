@@ -1,10 +1,10 @@
 # Speculative Decoding: replicating "Fast Inference from Transformers via Speculative Decoding"
 
-This project is our attempt to reproduce, end to end, the paper by Leviathan, Kalman and Matias (Google Research):
+This project reproduces, end to end, the paper by Leviathan, Kalman and Matias (Google Research):
 
-> *Fast Inference from Transformers via Speculative Decoding* — [arXiv:2211.17192](https://arxiv.org/abs/2211.17192)
+> *Fast Inference from Transformers via Speculative Decoding* - [arXiv:2211.17192](https://arxiv.org/abs/2211.17192)
 
-This README covers what the paper claims, what we rebuild, how to run it, and how we'll know we got it right.
+This README covers what the paper claims, what we rebuilt, how the sampling works, what we measured, and why the speedups came out as they did.
 
 ## The idea in plain words
 
@@ -18,113 +18,199 @@ Speculative decoding exploits that idle time. The recipe is:
 
 The part that makes this more than a heuristic is the acceptance rule. It is a modified rejection-sampling scheme, so the final output is *exactly* distributed as if the big model had generated it alone. No quality trade-off, no retraining, no change to the architecture. You just get the same text faster.
 
-## What we want to replicate
+## What we replicated
 
-The goal is the whole paper, not just the headline number. Concretely:
+We reproduced the whole paper, not just the headline number:
 
-- **The algorithm itself**: the draft-then-verify loop, with the rejection-sampling acceptance step and the resampling from the adjusted distribution when a token is rejected. This should work for greedy decoding (temperature 0) and for sampling (temperature 1), as well as top-k / nucleus style settings.
-- **The theory**: the acceptance rate α, the expected number of tokens produced per target-model call, `(1 - α^(γ+1)) / (1 - α)`, and the expected wall-time improvement as a function of α, the draft/target cost ratio c, and the number of guesses γ. I want to check that the measured numbers actually follow these formulas and not just that "it got faster".
-- **The correctness claim**: an empirical sanity check that outputs from speculative decoding and plain autoregressive sampling really come from the same distribution (and are token-for-token identical under greedy decoding).
-- **The experiments**: the paper's main results table, roughly:
-  - T5-XXL (11B) as the target, with T5-small, T5-base and T5-large as drafts.
-  - English-to-German translation (WMT) and CNN/DailyMail summarization, both at temperature 0 and temperature 1, at batch size 1.
-  - Measuring α for each draft/target pairing, and the resulting speedup, which the paper reports as somewhere in the 2x to 3.5x range.
-  - The sweep over γ to see where adding more guesses stops paying off.
-- **The extras**: the paper also looks at dialogue-style and language modeling setups with other model sizes, and discusses very cheap draft models such as n-gram models. I'll try to cover those where it's feasible with open models.
+- **The algorithm**: the draft-then-verify loop, with the rejection-sampling acceptance step and resampling from the adjusted distribution on rejection. It runs for greedy decoding (T = 0) and sampling (T = 1).
+- **The theory**: the acceptance rate α, the expected tokens per target call `(1 - α^(γ+1)) / (1 - α)`, and the wall-time speedup as a function of α, the cost ratio c and γ. We checked that the measured numbers follow these formulas.
+- **The correctness claim**: under greedy decoding the outputs are token-for-token identical to plain autoregressive decoding.
+- **The experiments**: T5-XXL (11B) as target with T5-small, base and large as drafts, on WMT EnDe translation and CNN/DM summarization, at T = 0 and T = 1, batch size 1 (the paper's Table 2). We measured α and speedup for every pairing.
+- **The extras**: the dialogue and unconditional-generation setups and the n-gram drafts of the paper's Table 3, using open models, plus a batch-size sweep that the paper does not have.
 
-## What will probably be different
+## What is different from the paper
 
-We don't have TPUs or access to the proprietary models used in the paper (like LaMDA), so some things will have to be swapped:
+| | Paper | Ours |
+|---|---|---|
+| Hardware | TPU-v4 (32 GiB HBM2, 1.2 TB/s, 275 TFLOPS bf16) | A100 80GB (about 2.0 TB/s, 312 TFLOPS) and H200 (141 GB, 4.8 TB/s, about 990 TFLOPS) |
+| Software | JAX, T5X | PyTorch, HF Transformers, `torch.compile` (CUDA graphs), static KV cache |
+| T5 target and drafts | T5 v1.1 XXL 11B; small 77M, base 250M, large 800M; fine-tuned per task | original `google-t5` t5-11b; t5-small 60M, t5-base 220M, t5-large 770M; no fine-tuning |
+| Dialog models | LaMDA 137B target; LaMDA 100M / 2B / 8B drafts | Qwen2.5-32B Instruct target; Qwen2.5-0.5B / 3B / 7B Instruct drafts |
+| Unconditional (lm1b) models | GPT-like 97M target; GPT-like 6M draft | Pythia 1B target; Pythia 70m draft |
+| n-gram drafts | unigram, bigram | unigram, bigram fitted with `fit_ngram.py` |
+| Batch size | 1 only | 1, plus a sweep over 1 to 32 |
+| α measured on | 10K tokens generated by the target | at least 10K generated tokens, at most 512 new tokens per input |
+| Speed baseline | T5X autoregressive decoding | our own autoregressive decoding, same GPU and settings |
 
-- Open models stand in for the closed ones. The T5 family is available publicly, so the main experiments should be reproducible nearly as written. For anything else I'll pick the closest open equivalents and say so clearly.
-- Absolute timings will be different because the hardware is different. What should carry over is the *shape* of the results: α values, relative speedups, and how they move with γ and model size.
-- we'll note where the paper under-specifies a detail (exact checkpoints, decoding hyperparameters, how timing was measured) and what we assumed.
+A faster chip did not give a higher speedup. The speedup depends on α, γ and the cost ratio `c = Tq / Tp`, not on raw hardware speed. On the H200 the target step got cheaper, but the small draft step did not, so `c` went up and the speedup went down at the same α.
 
-## Models
+## Justification of speedup
 
-The paper used T5 v1.1 checkpoints fine-tuned per task (target T5-XXL; drafts T5-small, T5-base, T5-large). We use the original `google-t5` checkpoints instead: they were pretrained on a multi-task mixture that includes WMT EnDe and CNN/DM, so they work out of the box with the `translate English to German:` and `summarize:` prefixes, and the whole family shares one tokenizer.
+The speedup depends on α, γ and the cost ratio `c = Tq / Tp`, not on raw hardware speed. A faster chip (H200) makes the large target step cheaper, but not the small draft step, so `c` rises and the speedup falls at the same α. Our timing model reproduces the measured speedup: 3.04× predicted against 3.04× measured for EnDe with t5-small on the A100.
 
-| Model | Params | Download (fp32) | In bf16/fp16 | Link |
-|---|---|---|---|---|
-| t5-small | 60M | 0.24 GB | ~0.12 GB | https://huggingface.co/google-t5/t5-small |
-| t5-base | 220M | 0.89 GB | ~0.45 GB | https://huggingface.co/google-t5/t5-base |
-| t5-large | 770M | 2.95 GB | ~1.5 GB | https://huggingface.co/google-t5/t5-large |
-| t5-3b | 3B | 11.41 GB | ~5.7 GB | https://huggingface.co/google-t5/t5-3b |
-| t5-11b (the "XXL") | 11B | 45.23 GB | ~22.6 GB | https://huggingface.co/google-t5/t5-11b |
+Derivation and worked example: [Observed Results Justification (PDF)](https://drive.google.com/file/d/1ftKKujeo6dBTeQG5h7BT4LWR2fybg1XZ/view?usp=drive_link)
 
-Notes:
+## Standardized sampling
 
-- Sizes are for a single weight file. The Hugging Face repo pages show a larger total (about 34 GB for t5-3b, about 90 GB for t5-11b) because each repo stores the same weights in several formats (safetensors, PyTorch `.bin`, TensorFlow `.h5`). `from_pretrained` downloads only one of them.
-- t5-3b is the cheaper stand-in target for development; t5-11b is the faithful target.
-- On V100s use fp16 (no native bf16), and watch for fp16 overflow/NaNs in the larger T5 models. A100s can use bf16.
+Speculative sampling reproduces exactly the distribution it is given, so each decoding method is first turned into a distribution: argmax (T = 0) becomes one-hot, T > 0 becomes `softmax(logits / T)`. See `standardize` in `src/speculative_decoding/sampling.py`.
 
+Notes with a worked example: [Standardized Speculative Sampling (PDF)](https://drive.google.com/file/d/1kDjHxd-88f8NC76YUSDUmiP24lvL9r6P/view?usp=drive_link)
 
-## Running on the cluster
+### Speculative sampling
 
-The evaluations run as Kubernetes Jobs. Everyone has their own Kubernetes namespace and Docker Hub account, so all per-user settings live in `config.json`; the manifests in `k8s/*.yaml.tmpl` are templates filled in from it.
+A drafted token is accepted if `q(x) <= p(x)`, otherwise rejected with probability `1 - p(x)/q(x)` and resampled from `norm(max(0, p(x) - q(x)))`. This keeps the output distributed exactly as the target's.
 
-1. Copy `config.json.example` to `config.json` (it is git-ignored, so it stays yours) and set `namespace` and `dockerhub_namespace` to yours, and `gpu` to the node label you want (`v100`, `a100`, `b200`, ...).
-2. Build and push the image:
+Notes with the proof and examples: [Speculative Sampling (PDF)](https://drive.google.com/file/d/1wXW1Ib6RkDJhzckAJzlplUxhyHJp8yef/view)
 
-```bash
-image=<dockerhub_namespace>/overfitclub-speculative-decoding:latest
-docker build --platform linux/amd64 -t "$image" .
-docker push "$image"
-```
+## Implementation details
 
-3. Create the cache volume once with `scripts/apply.sh`, then start a job with `scripts/apply.sh <template>`, e.g. `scripts/apply.sh translation` (add `--dry-run` to check first). It generates `k8s/<template>.yaml` from `k8s/<template>.yaml.tmpl` and `config.json`, then runs `kubectl apply` on it. Use `python3 scripts/generate_manifests.py` to only generate the YAML. Some templates, such as `ngram-t5`, need extra values passed with `--set`; the comment at the top of the template shows how, and you then `kubectl apply -f` the generated file.
+### Datasets
 
-On first start a job installs its Python packages (torch etc.) into the PVC under `/cache/venv` and downloads the weights into `/cache/hf`; later jobs reuse both.
-
-**GPU type and `torch_cuda`:** `torch_cuda` in `config.json` selects the torch build that gets installed, and it has to match the GPU you pick in `gpu`:
-
-| GPU (`gpu`) | `torch_cuda` |
-|---|---|
-| `b200`, `h100`, `h200`, `a100`, `l4`, `l40` | `cu128` (default; tested on B200) |
-| `v100` | `cu126` (**not tested yet**) |
-
-- **V100 (Volta):** the cu128 wheels have no kernels for V100, so a job would start but fail at its first GPU operation with `CUDA error: no kernel image is available`. Set `"torch_cuda": "cu126"` and `"gpu": "v100"`, and start the job again. Also keep `dtype` at `float32`, since T5 can overflow in fp16.
-- **B200 (Blackwell):** needs cu128. The default PyPI torch wheel is the CUDA 12.6 build and has no Blackwell kernels, which is why we install from PyTorch's own index.
-- Changing `torch_cuda` makes the next job reinstall the packages (a few minutes).
-
-## Datasets
-
-The paper's T5 experiments use two tasks: English to German translation (WMT EnDe) and CNN/DailyMail summarization. It's GPT-like experiment uses lm1b. T5's own code loads the first two from TensorFlow Datasets (TFDS). WMT can be loaded at T5's pinned version. CNN/DM cannot: T5 pins version 3.1.0, but current TFDS (checked on 4.9.10) refuses to load it and offers only 3.4.0, so use 3.4.0. Sizes below are the ones TFDS lists, in its own units (GiB/MiB).
+The paper's T5 experiments use two tasks: English to German translation (WMT EnDe) and CNN/DailyMail summarization. T5's own code loads both from TensorFlow Datasets (TFDS). WMT loads at T5's pinned version. CNN/DM does not: T5 pins version 3.1.0, but current TFDS (checked on 4.9.10) refuses to load it and offers only 3.4.0, so we used 3.4.0. Sizes below are the ones TFDS lists, in its own units (GiB/MiB).
 
 | Dataset | TFDS id (pinned) | Splits (examples) | Download | Prepared on disk | Link |
 |---|---|---|---|---|---|
 | WMT En-De (T2T config) | `wmt_t2t_translate/de-en:1.0.0` | train 4,592,289 / validation 3,000 / test 3,003 | 1.61 GiB | 1.39 GiB | https://www.tensorflow.org/datasets/catalog/wmt_t2t_translate |
 | CNN/DailyMail (non-anonymized) | `cnn_dailymail:3.4.0` | train 287,113 / validation 13,368 / test 11,490 | 558.32 MiB | 1.29 GiB | https://www.tensorflow.org/datasets/catalog/cnn_dailymail |
 
-```python
-import tensorflow_datasets as tfds
+### Models
 
-wmt = tfds.load("wmt_t2t_translate/de-en:1.0.0", split="test")
-cnn = tfds.load("cnn_dailymail:3.4.0", split="test")
+For T5 we used the original `google-t5` checkpoints and not the paper's fine-tuned T5 v1.1. They were pretrained on a multi-task mixture that includes WMT EnDe and CNN/DM, so they work out of the box with the `translate English to German:` and `summarize:` prefixes, and the whole family shares one tokenizer.
+
+| Model | Role | Params | Link |
+|---|---|---|---|
+| t5-small | draft | 60M | https://huggingface.co/google-t5/t5-small |
+| t5-base | draft | 220M | https://huggingface.co/google-t5/t5-base |
+| t5-large | draft | 770M | https://huggingface.co/google-t5/t5-large |
+| t5-11b (the "XXL") | target | 11B | https://huggingface.co/google-t5/t5-11b |
+| Pythia 1B | target, stands in for GPT-like 97M | 1B | https://huggingface.co/EleutherAI/pythia-1b |
+| Pythia 70m | draft, stands in for GPT-like 6M | 70M | https://huggingface.co/EleutherAI/pythia-70m |
+| Qwen2.5-32B Instruct | target, stands in for LaMDA 137B | 32B | https://huggingface.co/Qwen/Qwen2.5-32B-Instruct |
+| Qwen2.5-7B / 3B / 0.5B Instruct | drafts, stand in for LaMDA 8B / 2B / 100M | 7B / 3B / 0.5B | https://huggingface.co/Qwen |
+| Unigram, bigram | drafts with negligible cost | none (count tables) | fitted with `fit_ngram.py` |
+
+T5 ran in float32, since T5 can overflow in fp16. The Qwen dialog runs used bfloat16.
+
+### What is done in the batched experiment
+
+The paper timed batch size 1 only. We decoded `B` sequences together, for EnDe with t5-11b as target and t5-small as draft (γ = 7, T = 0, 128 inputs, at most 512 new tokens, batch sizes 1 to 32, 5 timing repeats). The code is in `batched_decoding.py`, `batched_evaluate.py` and `batch_scaling.py`.
+
+1. The draft proposes γ tokens for every row of the batch.
+2. The target scores the γ+1 positions of all rows in one pass.
+3. Each row runs the acceptance rule on its own guesses.
+4. The batch then advances by the smallest number of accepted tokens across the unfinished rows, and both KV caches are cut back to that length. So the rows move in lockstep, at the pace of the row with the earliest rejection. This keeps all rows at the same length and keeps the output exact.
+5. The baseline is batched autoregressive decoding at the same batch size.
+
+We also measured how the draft cost `c(B)` and the verification cost `r(B)` (one γ+1-position target pass relative to one target step) grow with `B`. The predicted speedup is then `E(α, γ) / (γ·c(B) + r(B))`.
+
+## Results
+
+### Table 2: T5-XXL, acceptance rate and speedup
+
+Δ is ours minus the paper. Speedups are walltime against autoregressive decoding on the same device.
+
+| Task | Draft | T | γ | α paper | α ours | Δα | Speed paper | Speed A100 | Speed H200 |
+|---|---|---|---|---|---|---|---|---|---|
+| EnDe | t5-small | 0 | 7 | 0.75 | 0.84 | +0.09 | 3.4× | 3.0× (-0.4) | 2.5× (-0.9) |
+| EnDe | t5-base | 0 | 7 | 0.80 | 0.87 | +0.07 | 2.8× | 2.6× (-0.2) | 1.9× (-0.9) |
+| EnDe | t5-large | 0 | 7 | 0.82 | 0.89 | +0.07 | 1.7× | 1.9× (+0.2) | 1.3× (-0.4) |
+| EnDe | t5-small | 1 | 7 | 0.62 | 0.71 | +0.09 | 2.6× | 2.2× (-0.4) | 1.8× (-0.8) |
+| EnDe | t5-base | 1 | 5 | 0.68 | 0.77 | +0.09 | 2.4× | 2.2× (-0.2) | 1.7× (-0.7) |
+| EnDe | t5-large | 1 | 3 | 0.71 | 0.78 | +0.07 | 1.4× | 1.6× (+0.2) | 1.2× (-0.2) |
+| CNN/DM | t5-small | 0 | 5 | 0.65 | 0.77 | +0.12 | 3.1× | 3.2× (+0.1) | 1.9× (-1.2) |
+| CNN/DM | t5-base | 0 | 5 | 0.73 | 0.79 | +0.06 | 3.0× | 2.0× (-1.0) | 1.5× (-1.5) |
+| CNN/DM | t5-large | 0 | 3 | 0.74 | 0.79 | +0.05 | 2.2× | 1.5× (-0.7) | 1.2× (-1.0) |
+| CNN/DM | t5-small | 1 | 5 | 0.53 | 0.65 | +0.12 | 2.3× | 1.9× (-0.4) | 1.6× (-0.7) |
+| CNN/DM | t5-base | 1 | 3 | 0.55 | 0.71 | +0.16 | 2.2× | 1.8× (-0.4) | 1.4× (-0.8) |
+| CNN/DM | t5-large | 1 | 3 | 0.56 | 0.72 | +0.16 | 1.7× | 1.4× (-0.3) | 1.1× (-0.6) |
+
+Observed α is shown once because A100 and H200 agree within 0.01.
+
+### Table 3: acceptance rate with cheaper or different drafts
+
+The paper's Table 3 reports α for other targets and for very cheap drafts. We substituted open models for LaMDA and the GPT-like models (see [What is different from the paper](#what-is-different-from-the-paper)), so those rows are a looser comparison. T5-XXL rows use t5-11b.
+
+| Task | Paper `Mp` | Paper `Mq` | Our `Mp` | Our `Mq` | T | α paper | α ours |
+|---|---|---|---|---|---|---|---|
+| Unconditional (lm1b) | GPT-like (97M) | Unigram | Pythia 1B | Unigram | 0 | 0.03 | 0.15 (+0.12) |
+| Unconditional (lm1b) | GPT-like (97M) | Bigram | Pythia 1B | Bigram | 0 | 0.05 | 0.34 (+0.29) |
+| Unconditional (lm1b) | GPT-like (97M) | GPT-like (6M) | Pythia 1B | Pythia 70m | 0 | 0.88 | 0.74 (-0.14) |
+| Unconditional (lm1b) | GPT-like (97M) | Unigram | Pythia 1B | Unigram | 1 | 0.03 | 0.10 (+0.07) |
+| Unconditional (lm1b) | GPT-like (97M) | Bigram | Pythia 1B | Bigram | 1 | 0.05 | 0.24 (+0.19) |
+| Unconditional (lm1b) | GPT-like (97M) | GPT-like (6M) | Pythia 1B | Pythia 70m | 1 | 0.89 | 0.58 (-0.31) |
+| EnDe | T5-XXL | Unigram | t5-11b | Unigram | 0 | 0.08 | 0.04 (-0.04) |
+| EnDe | T5-XXL | Bigram | t5-11b | Bigram | 0 | 0.20 | 0.14 (-0.06) |
+| EnDe | T5-XXL | Unigram | t5-11b | Unigram | 1 | 0.07 | 0.08 (+0.01) |
+| EnDe | T5-XXL | Bigram | t5-11b | Bigram | 1 | 0.19 | 0.19 (0.00) |
+| CNN/DM | T5-XXL | Unigram | t5-11b | Unigram | 0 | 0.13 | 0.10 (-0.03) |
+| CNN/DM | T5-XXL | Bigram | t5-11b | Bigram | 0 | 0.23 | 0.23 (0.00) |
+| CNN/DM | T5-XXL | Unigram | t5-11b | Unigram | 1 | 0.08 | 0.08 (0.00) |
+| CNN/DM | T5-XXL | Bigram | t5-11b | Bigram | 1 | 0.16 | 0.19 (+0.03) |
+| Dialog | LaMDA (137B) | LaMDA (100M) | Qwen2.5-32B Instruct | Qwen2.5-0.5B Instruct | 0 | 0.61 | 0.68 (+0.07) |
+| Dialog | LaMDA (137B) | LaMDA (2B) | Qwen2.5-32B Instruct | Qwen2.5-3B Instruct | 0 | 0.71 | 0.77 (+0.06) |
+| Dialog | LaMDA (137B) | LaMDA (8B) | Qwen2.5-32B Instruct | Qwen2.5-7B Instruct | 0 | 0.75 | 0.81 (+0.06) |
+| Dialog | LaMDA (137B) | LaMDA (100M) | Qwen2.5-32B Instruct | Qwen2.5-0.5B Instruct | 1 | 0.57 | 0.64 (+0.07) |
+| Dialog | LaMDA (137B) | LaMDA (2B) | Qwen2.5-32B Instruct | Qwen2.5-3B Instruct | 1 | 0.71 | 0.76 (+0.05) |
+| Dialog | LaMDA (137B) | LaMDA (8B) | Qwen2.5-32B Instruct | Qwen2.5-7B Instruct | 1 | 0.74 | 0.79 (+0.05) |
+
+### Batch size result
+
+EnDe, t5-11b with t5-small, γ = 7, T = 0. The paper reports batch 1 only, so its value is repeated for reference.
+
+| Batch size | α paper | α A100 | α H200 | Speed paper | Speed A100 | Speed H200 |
+|---|---|---|---|---|---|---|
+| 1 | 0.75 | 0.82 | 0.82 | 3.4× | 2.9× | 2.3× |
+| 4 | 0.75 | 0.83 | 0.83 | 3.4× | 1.8× | 1.6× |
+| 8 | 0.75 | 0.83 | 0.83 | 3.4× | 1.3× | 1.3× |
+| 16 | 0.75 | 0.83 | 0.83 | 3.4× | 1.1× | 1.2× |
+| 32 | 0.75 | out of memory | 0.83 | 3.4× | out of memory | 1.1× |
+
+## Setup and running the experiments
+
+### Local setup
+
+Requirements: Python 3.12 or newer, [uv](https://docs.astral.sh/uv/), and an NVIDIA GPU. t5-11b in float32 needs an 80 GB card.
+
+```bash
+uv sync --extra cu128        # torch for CUDA 12.8 (A100, H100, H200, B200)
+uv sync --extra cu126        # or torch for CUDA 12.6 (V100)
+uv sync --group plots        # optional: matplotlib for src/plots
+uv run pytest                # run the tests
 ```
 
-Notes:
+### Table 2: T5-XXL
 
-- **Pins:** T5's `tasks.py` uses `wmt_t2t_translate/de-en:1.0.0` (task `wmt_t2t_ende_v003`) and `cnn_dailymail:3.1.0`. Current TFDS loads the WMT pin as-is, but for CNN/DM it rejects 3.1.0 with "cannot be loaded at version 3.1.0, only: 3.4.0". Use 3.4.0. TFDS's release notes say the changes after 3.1.0 only remove an extra space before the added sentence period (which should not affect ROUGE) and add `publisher` and `id` features, so the difference from the paper's setup should be negligible.
-- **What the T5 paper says (Section 2.3):** all data comes from TFDS. WMT En-De uses the same training data as Vaswani et al. 2017 (News Commentary v13, Common Crawl, Europarl v7) with newstest2013 as validation. CNN/DM is the non-anonymized version from See et al. 2017.
-- **WMT split names:** the TFDS page gives only the counts. The T2T config's script lists newstest2013 as validation and newstest2014 as test, and the 3,000 and 3,003 counts are consistent with that.
+One run gives α, the speedup and the number of outputs identical to the baseline. Several `-d` or `-g` values make a sweep that loads the target only once.
 
+```bash
+uv run python evaluate.py -t google-t5/t5-11b -d google-t5/t5-small -g 7 -k translation --temperature 0 \
+    --compile reduce-overhead --static-cache --fuse-draft --output results/ende_small_t0.json
+```
 
-## How we'll judge success
+Use `-k summarization` for CNN/DM, and set `-d`, `-g` and `--temperature` from the rows of Table 2.
 
-- The acceptance rates we measure land close to the paper's.
-- The speedups are in the same ballpark, and agree with the theoretical formula given the measured α and c.
-- The distribution check passes: speculative and standard decoding are statistically indistinguishable.
-- Everything is reproducible from a single config, so someone else can rerun it.
+### Table 3: n-gram, dialog and unconditional
 
-## Layout
+```bash
+# Fit unigram and bigram drafts (Pile by default; pass --dataset and --text-column for another corpus)
+uv run python fit_ngram.py -t EleutherAI/pythia-1b --output ngrams/pythia.pt
 
-- `src/speculative_decoding/`: the algorithm, the runners and the evaluation code.
-- `evaluate.py`: measures the acceptance rate and speedup; `fit_ngram.py` fits the n-gram drafts.
-- `src/plots/`: plots of the results (install with `uv sync --group plots`, plus your `--extra`).
-- `k8s/` and `scripts/`: the cluster jobs.
-- `tests/`: run with `pytest`.
+# Unconditional generation with Pythia, n-gram and neural drafts
+uv run python evaluate.py -t EleutherAI/pythia-1b -d unigram:ngrams/pythia.pt bigram:ngrams/pythia.pt EleutherAI/pythia-70m \
+    -g 3 -k unconditional --temperature 0 --compile reduce-overhead --static-cache
 
-## Notes
+# Dialog with Qwen2.5
+uv run python evaluate.py -t Qwen/Qwen2.5-32B-Instruct -d Qwen/Qwen2.5-0.5B-Instruct -g 5 -k dialogue \
+    --temperature 0 --dtype bfloat16 --compile reduce-overhead --static-cache
+```
 
-We are writing this for my own understanding as much as for reproduction, so I'll keep the implementation simple and well commented over fast and clever.
+### Batch size sweep
+
+```bash
+uv run python -m speculative_decoding.batched_evaluate -t google-t5/t5-11b -d google-t5/t5-small -g 7 -k translation \
+    --temperature 0 --batch-sizes 1 2 4 8 16 32 --num-examples 128 --max-new-tokens 512 \
+    --predict --compile reduce-overhead --fuse-draft --repeats 5 --output results/batched.json
+uv run python src/plots/plot_speedup.py results/batched.json --output speedup_vs_batch_size.png
+```
+
+Run `uv run python evaluate.py --help` to see every option.
