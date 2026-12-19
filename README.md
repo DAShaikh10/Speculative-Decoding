@@ -4,7 +4,7 @@ This project is our attempt to reproduce, end to end, the paper by Leviathan, Ka
 
 > *Fast Inference from Transformers via Speculative Decoding* — [arXiv:2211.17192](https://arxiv.org/abs/2211.17192)
 
-There is no code here yet. This README is the plan: what the paper claims, what we want to rebuild, and how we'll know we got it right.
+This README covers what the paper claims, what we rebuild, how to run it, and how we'll know we got it right.
 
 ## The idea in plain words
 
@@ -117,14 +117,13 @@ Notes:
 - The distribution check passes: speculative and standard decoding are statistically indistinguishable.
 - Everything is reproducible from a single config, so someone else can rerun it.
 
-## Planned layout
+## Layout
 
-Nothing built yet, but roughly:
-
-- a minimal, readable implementation of the algorithm first (small models, easy to step through),
-- then the T5 benchmark harness for the paper's tables,
-- then analysis notebooks comparing measured results with the theory,
-- and a short write-up of what matched, what didn't, and why.
+- `src/speculative_decoding/`: the algorithm, the runners and the evaluation code.
+- `evaluate.py`: measures the acceptance rate and speedup; `fit_ngram.py` fits the n-gram drafts.
+- `src/plots/`: plots of the results (install with `uv sync --group plots`, plus your `--extra`).
+- `k8s/` and `scripts/`: the cluster jobs.
+- `tests/`: run with `pytest`.
 
 ## Notes
 
