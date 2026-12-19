@@ -2,7 +2,7 @@
 
 This project reproduces, end to end, the paper by Leviathan, Kalman and Matias (Google Research):
 
-> *Fast Inference from Transformers via Speculative Decoding* — [arXiv:2211.17192](https://arxiv.org/abs/2211.17192)
+> *Fast Inference from Transformers via Speculative Decoding* - [arXiv:2211.17192](https://arxiv.org/abs/2211.17192)
 
 This README covers what the paper claims, what we rebuilt, how the sampling works, what we measured, and why the speedups came out as they did.
 
@@ -126,12 +126,6 @@ We also measured how the draft cost `c(B)` and the verification cost `r(B)` (one
 
 Observed α is shown once because A100 and H200 agree within 0.01.
 
-- **α is higher than the paper's in all 12 settings**, by +0.05 to +0.16 (mean +0.10). The gap is largest for summarization at T = 1. α depends on the models and the task, not on the chip. A plausible reason for the gap is that we used the multi-task T5 checkpoints and not fine-tuned v1.1. We did not test this.
-- **Speedup on A100 is close to the paper.** Best case 3.2× against 3.4×, mean 2.1× against 2.4× over the 12 settings (about 88%). Three settings beat the paper: EnDe t5-large at T = 0 and T = 1, and CNN/DM t5-small at T = 0.
-- **Speedup on H200 is lower**, best case 2.5× and mean 1.6× (about 66% of the paper), at the same α.
-- On both GPUs a smaller draft gives a bigger speedup, as in the paper.
-- Under greedy decoding the outputs matched plain autoregressive decoding token for token (for example 302 of 302 on EnDe with t5-small).
-
 ### Table 3: acceptance rate with cheaper or different drafts
 
 The paper's Table 3 reports α for other targets and for very cheap drafts. We substituted open models for LaMDA and the GPT-like models (see [What is different from the paper](#what-is-different-from-the-paper)), so those rows are a looser comparison. T5-XXL rows use t5-11b.
@@ -159,14 +153,6 @@ The paper's Table 3 reports α for other targets and for very cheap drafts. We s
 | Dialog | LaMDA (137B) | LaMDA (2B) | Qwen2.5-32B Instruct | Qwen2.5-3B Instruct | 1 | 0.71 | 0.76 (+0.05) |
 | Dialog | LaMDA (137B) | LaMDA (8B) | Qwen2.5-32B Instruct | Qwen2.5-7B Instruct | 1 | 0.74 | 0.79 (+0.05) |
 
-Across the 20 rows the mean α difference is +0.02, with differences between -0.31 and +0.29.
-
-- The ordering matches the paper: an n-gram draft accepts few tokens (α from 0.04 to 0.34), a small neural draft accepts many more, a bigger draft accepts more, and bigram beats unigram.
-- The T5 n-gram rows match the paper within 0.06.
-- The largest gaps are in the unconditional rows, where both the models and the data differ from the paper. Our n-gram drafts score higher, and Pythia 70m scores lower than the paper's GPT-like 6M.
-- The dialog rows sit 0.05 to 0.07 above the paper.
-- Speed for dialog with Qwen2.5-32B and the 0.5B draft (γ = 5, T = 0, 100 prompts): 2.09× at α = 0.68, with `c = 0.07` (0.28 with the 7B as target). Only 93 of 100 greedy outputs matched the baseline; the 7B run matched 20 of 20. Our leading guess is bf16 numerics: verification scores several positions in one pass and the baseline scores one, so different kernels can flip the argmax where the top two logits nearly tie. This is not confirmed.
-
 ### Batch size result
 
 EnDe, t5-11b with t5-small, γ = 7, T = 0. The paper reports batch 1 only, so its value is repeated for reference.
@@ -178,8 +164,6 @@ EnDe, t5-11b with t5-small, γ = 7, T = 0. The paper reports batch 1 only, so it
 | 8 | 0.75 | 0.83 | 0.83 | 3.4× | 1.3× | 1.3× |
 | 16 | 0.75 | 0.83 | 0.83 | 3.4× | 1.1× | 1.2× |
 | 32 | 0.75 | out of memory | 0.83 | 3.4× | out of memory | 1.1× |
-
-α stays flat across batch sizes, while the speedup falls towards 1. Two effects cause this. First, verification stops being free: at batch 1 the γ+1-position pass costs about as much as one step, because decoding is memory-bound, but a larger batch uses the compute that batch 1 leaves idle, so `r(B)` grows. Second, the batch advances at the pace of its slowest row (see [What is done in the batched experiment](#what-is-done-in-the-batched-experiment)). The batch 1 row is a separate run from Table 2, hence α 0.82 and not 0.84. Plots are in `src/plots/`.
 
 ## Setup and running the experiments
 
@@ -228,13 +212,5 @@ uv run python -m speculative_decoding.batched_evaluate -t google-t5/t5-11b -d go
     --predict --compile reduce-overhead --fuse-draft --repeats 5 --output results/batched.json
 uv run python src/plots/plot_speedup.py results/batched.json --output speedup_vs_batch_size.png
 ```
-
-### On a Kubernetes cluster
-
-We ran the experiments as Kubernetes Jobs. The templates are in `k8s/*.yaml.tmpl`.
-
-1. Copy `config.json.example` to `config.json` and set your `namespace`, `dockerhub_namespace`, `gpu` and `torch_cuda` (`cu128` by default, `cu126` for V100).
-2. Build and push the image: `docker build --platform linux/amd64 -t <dockerhub_namespace>/overfitclub-speculative-decoding:latest .` and then `docker push` the same tag.
-3. Run `scripts/apply.sh` once to create the cache volume. Then start a job with `scripts/apply.sh <template>`, for example `scripts/apply.sh translation`, and add `--dry-run` to check it first.
 
 Run `uv run python evaluate.py --help` to see every option.
