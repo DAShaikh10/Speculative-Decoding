@@ -46,48 +46,15 @@ A faster chip did not give a higher speedup. The speedup depends on α, γ and t
 
 ## Standardized sampling
 
-Speculative sampling compares two probability distributions, `q(x)` from the draft and `p(x)` from the target. It reproduces exactly the distribution it is given. So every decoding method has to be turned into a distribution first, before the accept/reject check (Section 2.2 of the paper). Our `standardize` in `src/speculative_decoding/sampling.py` does this:
+Speculative sampling reproduces exactly the distribution it is given, so each decoding method is first turned into a distribution: argmax (T = 0) becomes one-hot, T > 0 becomes `softmax(logits / T)`. See `standardize` in `src/speculative_decoding/sampling.py`.
 
-- T = 0 (argmax) becomes a one-hot distribution on the most likely token.
-- T > 0 becomes `softmax(logits / T)`.
-
-Why this is needed, with argmax as the example:
-
-| | Orange | Apple | Banana |
-|---|---|---|---|
-| Draft `q` | 0.0 | 0.5 | 0.5 |
-| Target `p` | 0.0 | 0.6 | 0.4 |
-
-On the raw numbers, a drafted "Banana" has `q > p`, so it is rejected with probability `1 - 0.4/0.5 = 0.2` and accepted 80% of the time. "Apple" has `q <= p`, so it is always accepted. The result is Apple 60% and Banana 40%, which is exactly `p`. But argmax asks for Apple 100% of the time. After standardizing, both models put all mass on Apple, `p(Apple)/q(Apple) = 1`, and the output is always Apple, as greedy decoding requires.
+Notes with a worked example: [Standardized Speculative Sampling (PDF)](https://drive.google.com/file/d/1kDjHxd-88f8NC76YUSDUmiP24lvL9r6P/view?usp=drive_link)
 
 ### Speculative sampling
 
-For each drafted token `x ~ q(x)`:
+A drafted token is accepted if `q(x) <= p(x)`, otherwise rejected with probability `1 - p(x)/q(x)` and resampled from `norm(max(0, p(x) - q(x)))`. This keeps the output distributed exactly as the target's.
 
-- if `q(x) <= p(x)`, accept it;
-- if `q(x) > p(x)`, reject it with probability `1 - p(x)/q(x)`;
-- on rejection, sample again from the residual `p'(x) = norm(max(0, p(x) - q(x)))` and stop.
-
-If all γ guesses are accepted, the target adds one more token of its own, so one iteration gives up to γ+1 tokens.
-
-**Why the output distribution is unchanged.** For any token `x'`:
-
-```
-P(x = x') = P(accepted, x = x') + P(rejected, x = x')
-          = q(x')·min(1, p(x')/q(x')) + (1 - β)·p'(x')
-          = min(q(x'), p(x')) + (p(x') - min(q(x'), p(x')))
-          = p(x')
-```
-
-Here `β = Σ min(p(x), q(x))` is the acceptance probability, and `p'(x) = (p(x) - min(q(x), p(x))) / (1 - β)`.
-
-Example with two tokens, `p = (Apple 0.6, Orange 0.4)` and `q = (Apple 0.8, Orange 0.2)`. Apple is accepted with `0.6 / 0.8 = 0.75`, so it is output with probability `0.8 × 0.75 = 0.6`. It is rejected with probability `0.8 × 0.25 = 0.2`, and the residual can only produce Orange. Orange is then output with `0.2 + 0.2 = 0.4`. The result `(0.6, 0.4)` is `p`.
-
-The resample uses the residual and not `p` itself, since `p` would over-represent tokens where `q` is already low. The residual samples only where `p` has more mass than `q`. Classical rejection sampling needs a global bound `M = max p/q` and loops until acceptance. Speculative sampling needs neither, so its acceptance rate stays high.
-
-**Acceptance rate.** `β = 1 - D_LK(p, q)`, where `D_LK(p, q) = ½ Σ |p(x) - q(x)| = 1 - Σ min(p(x), q(x))` is the total variation distance (Lemma 3.3, Theorem 3.5 and Corollary 3.6 in the paper). The closer the draft is to the target, the higher β. The average acceptance rate is `α = E[β]` over positions.
-
-Example: `q = (cat 0.6, dog 0.3, bird 0.1)` and `p = (cat 0.2, dog 0.7, bird 0.1)` give `β = 0.2 + 0.3 + 0.1 = 0.6` and `D_LK = ½ (0.4 + 0.4 + 0) = 0.4`.
+Notes with the proof and examples: [Speculative Sampling (PDF)](https://drive.google.com/file/d/1ftKKujeo6dBTeQG5h7BT4LWR2fybg1XZ/view?usp=drive_link)
 
 ## Implementation details
 
@@ -226,54 +193,9 @@ EnDe, t5-11b with t5-small, γ = 7, T = 0. The paper reports batch 1 only, so it
 
 ## Justification of speedup
 
-One iteration costs `γ·Tq` for the draft steps, `Tv` for the verification pass over γ+1 positions, and `To` for rejection and synchronisation. With `n` examples, `N` generated tokens and `I` iterations, and `Te` the encoder cost per example:
+The speedup depends on α, γ and the cost ratio `c = Tq / Tp`, not on raw hardware speed. A faster chip (H200) makes the large target step cheaper, but not the small draft step, so `c` rises and the speedup falls at the same α. Our timing model reproduces the measured speedup: 3.04× predicted against 3.04× measured for EnDe with t5-small on the A100.
 
-```
-T_spec = n·Te + I·(γ·Tq + Tv + To),   with I = N / E_obs
-T_base = n·Te + N·Tb
-```
-
-Dividing both by `N·Tp` gives the speedup:
-
-```
-S = T_base / T_spec = (b + e) / (e + (γ·c + v + ω) / E_obs)
-```
-
-| Symbol | Meaning |
-|---|---|
-| `E_obs = N / I` | observed tokens per iteration; theory gives `E(α, γ) = (1 - α^(γ+1)) / (1 - α)` |
-| `c = Tq / Tp` | cost of one draft step relative to one target step |
-| `v = Tv / Tp` | cost of the verification pass relative to one target step |
-| `ω = To / Tp` | rejection and synchronisation overhead |
-| `b = Tb / Tp` | baseline step relative to a target step (about 1) |
-| `e = n·Te / (N·Tp)` | encoder cost per generated token |
-
-What follows: higher α gives more tokens per iteration; higher γ adds `γ·Tq` per iteration; and a larger encoder share `e` pulls the speedup towards 1.
-
-**Why the H200 gave less.** A decoding step reads all weights (`B` bytes) at bandwidth `W`, plus a fixed latency `L`, so `T = B/W + L` and
-
-```
-c = (Bq/W + Lq) / (Bp/W + Lp)
-```
-
-For t5-11b `Bp ≈ 25.9 GB`, and for t5-small `Bq ≈ 0.17 GB`, so `Tq ≈ Lq`. Going from the A100 (1.94 TB/s) to the H200 (4.8 TB/s) shrinks `Bp/W`, so the target step gets cheaper while the draft step does not, `c` rises and the speedup falls. The same reasoning says a faster chip does not by itself give a bigger speedup.
-
-**Worked example** (EnDe, t5-small, T = 0, γ = 7, A100, 302 examples, 10,045 tokens):
-
-| Term | Value |
-|---|---|
-| `e = 302 × 24.52 / (10045 × 21.54)` | 0.0342 |
-| `b = 21.6955 / 21.54` | 1.0072 |
-| `c = 7.4268 / (7 × 21.54)` | 0.04925 |
-| `v = 20.8476 / 21.54` | 0.9677 |
-| `ω = 0.8024 / 21.54` | 0.0372 |
-| `E_obs` | 4.375 |
-
-```
-S = (1.0072 + 0.0342) / (0.0342 + (7 × 0.04925 + 0.9677 + 0.0372) / 4.375) = 3.038
-```
-
-This matches the measured 3.04×. Here `c` is the whole drafting loop divided by `γ·Tp`. The run's logged `cost_coefficient` of 0.065 uses one separately timed draft step (1.41 ms). The fused drafting loop took 7.43 ms for 7 steps, about 1.06 ms per step.
+Derivation and worked example: [Observed Results Justification (PDF)](https://drive.google.com/file/d/1wXW1Ib6RkDJhzckAJzlplUxhyHJp8yef/view?usp=drive_link)
 
 ## Layout
 
@@ -281,7 +203,3 @@ This matches the measured 3.04×. Here `c` is the whole drafting loop divided by
 - `evaluate.py`: measures the acceptance rate and speedup; `fit_ngram.py` fits the n-gram drafts.
 - `src/plots/`: plots of the results (install with `uv sync --group plots`, plus your `--extra`).
 - `tests/`: run with `pytest`.
-
-## Notes
-
-We wrote this for our own understanding as much as for reproduction, so the implementation favours simple and well commented over fast and clever.
