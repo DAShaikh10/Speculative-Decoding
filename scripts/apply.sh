@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Generate k8s/*.yaml from the templates and config.json, then kubectl apply them.
-#   scripts/apply.sh              # only the PVC
-#   scripts/apply.sh translation  # only the translation evaluation Job
-#   scripts/apply.sh --dry-run  # server-side dry run
+#   scripts/apply.sh             # only the PVC
+#   scripts/apply.sh translation # only the translation evaluation Job
+#   scripts/apply.sh --dry-run   # server-side dry run
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DRY=()

@@ -4,18 +4,19 @@ Generate `k8s/*.yaml` from `k8s/*.yaml.tmpl` using the values from `config.json`
 
 Every value (namespace, image, GPU, ...) comes from `config.json`. The generated .yaml
 files are git-ignored since they contain environment-specific values.
-    python3 scripts/generate_manifests.py                         # all templates -> k8s/<name>.yaml
+    python3 scripts/generate_manifests.py                              # all templates -> k8s/<name>.yaml
     python3 scripts/generate_manifests.py --templates pvc translation  # only these templates
-    python3 scripts/generate_manifests.py --get namespace         # print one config/derived value
+    python3 scripts/generate_manifests.py --get namespace              # print one config/derived value
 """
 
 import argparse
 import json
 import sys
+
 from pathlib import Path
 from string import Template
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT: Path = Path(__file__).resolve().parent.parent
 
 # 'dockerhub_namespace' and 'image_pull_secret' are not checked here, the job templates that use them need them set.
 REQUIRED: list[str] = [

@@ -13,10 +13,10 @@ from pathlib import Path
 import torch
 from transformers import AutoConfig, AutoModelForCausalLM, AutoModelForSeq2SeqLM, AutoTokenizer, PreTrainedModel
 
-from speculative_decoding import Task
 from speculative_decoding.evaluation import EvaluationResult, encode, evaluate, make_runner, required_capacity
 from speculative_decoding.ngram import NGramRunner, parse_ngram_spec
 from speculative_decoding.tasks import ModelInput, load_inputs
+from speculative_decoding.types import Task
 
 
 def parse_arguments() -> Namespace:
