@@ -24,9 +24,9 @@ plots = ["matplotlib>=3.10"]
 # Developer setup: `uv sync --group dev`
 dev = [
     "black>=26.12.0",
-    "pylint>=4.2.0",
+    "pylint>=4.2.1",
     "pytest>=9.2.0",
-    "ruff>=0.17.7",
+    "ruff>=0.17.8",
 ]
 
 [build-system]
